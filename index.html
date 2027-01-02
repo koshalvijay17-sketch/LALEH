@@ -242,7 +242,7 @@
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
       <!-- Brand Logo -->
       <button type="button" onclick="navigate('home')" class="flex items-center gap-2.5 group shrink-0">
-        <div class="w-10 h-10 rounded-full bg-gradient-to-br from-gold-300 via-blush-200 to-gold-400 p-[2px] shadow-md shadow-blush-300/50">
+        <div onclick="handleLogoSecretClick(event)" class="w-10 h-10 rounded-full bg-gradient-to-br from-gold-300 via-blush-200 to-gold-400 p-[2px] shadow-md shadow-blush-300/50 select-none">
           <div class="w-full h-full rounded-full bg-cream flex items-center justify-center">
             <span class="font-serif font-bold text-lg logo-text leading-none">L</span>
           </div>
@@ -270,12 +270,6 @@
           <span id="langBadge">EN / فارسی</span>
         </button>
 
-        <!-- Personal Admin Dashboard Button -->
-        <button type="button" onclick="navigate('dashboard')" data-nav="dashboard" title="Owner Only Panel" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full bg-gradient-to-r from-gold-100 to-blush-100 border border-gold-300/60 hover:border-gold-400 text-ink text-xs font-semibold shadow-sm shadow-blush-200/50 transition">
-          <i data-lucide="lock" id="navDashIcon" class="w-3.5 h-3.5 text-blush-600"></i>
-          <span id="navDashboardText" class="hidden sm:inline">مدیریت</span>
-        </button>
-
         <!-- Cart Button -->
         <button type="button" onclick="toggleCart(true)" class="relative p-2 rounded-full border border-gold-300/50 bg-white/90 hover:bg-blush-50 shadow-sm shadow-blush-200/60 transition" aria-label="Cart">
           <i data-lucide="shopping-bag" class="w-4 h-4 text-ink"></i>
@@ -296,7 +290,6 @@
       <button type="button" onclick="openCategory('skincare'); toggleMobileMenu(false)" class="block w-full text-start px-3 py-2 rounded-xl text-sm font-medium hover:bg-blush-100" data-mnav="skincare"></button>
       <button type="button" onclick="openCategory('perfumes'); toggleMobileMenu(false)" class="block w-full text-start px-3 py-2 rounded-xl text-sm font-medium hover:bg-blush-100" data-mnav="perfumes"></button>
       <button type="button" onclick="openCategory('haircare'); toggleMobileMenu(false)" class="block w-full text-start px-3 py-2 rounded-xl text-sm font-medium hover:bg-blush-100" data-mnav="haircare"></button>
-      <button type="button" onclick="navigate('dashboard'); toggleMobileMenu(false)" class="block w-full text-start px-3 py-2 rounded-xl text-sm font-semibold text-blush-600 bg-blush-50 hover:bg-blush-100" data-mnav="dashboard"></button>
     </div>
   </header>
 
@@ -396,6 +389,7 @@
     };
 
     const STORAGE_KEY = 'laleh_beauty_iran_v2';
+    const DEFAULT_CLOUD_SYNC_URL = 'https://laleh-beauty-default-rtdb.firebaseio.com/laleh.json';
 
     // =========================================================================
     // 2. TRANSLATIONS (English & Persian فارسی)
@@ -652,7 +646,8 @@
         settings: {
           whatsapp: '989177957329',
           currency: 'تومان',
-          ownerPassword: 'LALEH'
+          ownerPassword: 'LALEH',
+          cloudSyncUrl: DEFAULT_CLOUD_SYNC_URL
         },
         banners: [
           {
@@ -900,6 +895,8 @@
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.products) && Array.isArray(parsed.banners)) {
+            if (!parsed.settings) parsed.settings = {};
+            if (!parsed.settings.cloudSyncUrl) parsed.settings.cloudSyncUrl = DEFAULT_CLOUD_SYNC_URL;
             return parsed;
           }
         }
@@ -907,12 +904,119 @@
       return createDefaultData();
     }
 
-    function saveStore() {
+    let syncStatusMsg = '';
+
+    function saveStore(pushCloud = true) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state.store));
       } catch (e) {
         showToast(state.lang === 'fa' ? 'حافظه مرورگر پر شده است.' : 'Storage limit reached for local preview.');
       }
+      if (pushCloud) {
+        pushStoreToCloud();
+      }
+    }
+
+    function getCloudSyncEndpoint() {
+      let rawUrl = String((state.store.settings && state.store.settings.cloudSyncUrl) || DEFAULT_CLOUD_SYNC_URL).trim();
+      if (!rawUrl) return '';
+      if (!rawUrl.startsWith('https://')) return '';
+      if (!rawUrl.endsWith('.json')) {
+        rawUrl = rawUrl.replace(/\/+$/, '') + '/laleh.json';
+      }
+      return rawUrl;
+    }
+
+    async function pushStoreToCloud() {
+      const url = getCloudSyncEndpoint();
+      if (!url) return;
+      try {
+        const res = await fetch(url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(state.store)
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        syncStatusMsg = state.lang === 'fa' ? '✅ تغییرات روی سرور لاله ذخیره و همگام شد.' : '✅ Synced live to Firebase!';
+        showToast(syncStatusMsg);
+      } catch (e) {
+        syncStatusMsg = state.lang === 'fa' ? '⚠️ همگام‌سازی ابری ناموفق بود.' : '⚠️ Cloud sync failed. Check Firebase rules/network.';
+        showToast(syncStatusMsg);
+      }
+    }
+
+    async function pullStoreFromCloud(silent = true) {
+      const url = getCloudSyncEndpoint();
+      if (!url) return false;
+      try {
+        const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (data === null) {
+          // Brand-new empty Firebase database: seed it automatically with current catalog
+          await pushStoreToCloud();
+          return false;
+        }
+        if (data && Array.isArray(data.products) && Array.isArray(data.banners)) {
+          const prevStr = JSON.stringify(state.store);
+          if (!data.settings) data.settings = {};
+          if (!data.settings.cloudSyncUrl) data.settings.cloudSyncUrl = DEFAULT_CLOUD_SYNC_URL;
+          const nextStr = JSON.stringify(data);
+          if (nextStr !== prevStr) {
+            state.store = data;
+            saveStore(false);
+            updateStaticChrome();
+            const modalOpen = !document.getElementById('modalOverlay').classList.contains('hidden');
+            if (!modalOpen) render();
+          }
+          if (!silent) showToast(state.lang === 'fa' ? '✅ آخرین تغییرات از سرور دریافت شد!' : '✅ Latest store data synced from Firebase!');
+          return true;
+        }
+      } catch (e) {
+        if (!silent) showToast(state.lang === 'fa' ? '⚠️ دریافت اطلاعات از سرور ناموفق بود.' : '⚠️ Could not fetch Firebase data.');
+      }
+      return false;
+    }
+
+    function exportStoreBackup() {
+      try {
+        const blob = new Blob([JSON.stringify(state.store, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'laleh_store_backup.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast(state.lang === 'fa' ? 'فایل پشتیبان دانلود شد!' : 'Backup file downloaded (laleh_store_backup.json)');
+      } catch (e) {
+        showToast(state.lang === 'fa' ? 'خطا در خروجی گرفتن فایل.' : 'Could not export backup.');
+      }
+    }
+
+    function importStoreBackup(e) {
+      const file = (e.target.files || [])[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => {
+        try {
+          const parsed = JSON.parse(String(ev.target.result || ''));
+          if (parsed && Array.isArray(parsed.products) && Array.isArray(parsed.banners)) {
+            state.store = parsed;
+            saveStore(true);
+            updateStaticChrome();
+            render();
+            showToast(state.lang === 'fa' ? '✅ تمام محصولات و عکس‌ها بازیابی شدند!' : '✅ Store backup imported successfully!');
+          } else {
+            showToast(state.lang === 'fa' ? 'فرمت فایل نامعتبر است.' : 'Invalid backup file format.');
+          }
+        } catch (err) {
+          showToast(state.lang === 'fa' ? 'خطا در خواندن فایل JSON.' : 'Error reading JSON file.');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
     }
 
     const state = {
@@ -1073,6 +1177,23 @@
     // =========================================================================
     // 5. NAVIGATION & LANGUAGE SWITCH
     // =========================================================================
+    let logoTapCount = 0;
+    let logoTapTimer = null;
+
+    function handleLogoSecretClick(e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      logoTapCount += 1;
+      if (logoTapTimer) clearTimeout(logoTapTimer);
+      if (logoTapCount >= 5) {
+        logoTapCount = 0;
+        navigate('dashboard');
+        return;
+      }
+      logoTapTimer = setTimeout(() => {
+        logoTapCount = 0;
+      }, 3000);
+    }
+
     function toggleLanguage() {
       state.lang = state.lang === 'en' ? 'fa' : 'en';
       document.documentElement.lang = state.lang;
@@ -1084,9 +1205,6 @@
     function updateStaticChrome() {
       document.getElementById('announcementText').textContent = t('announcement');
       document.getElementById('langBadge').textContent = state.lang === 'en' ? 'EN ⇄ فارسی' : 'فارسی ⇄ EN';
-      document.getElementById('navDashboardText').textContent = t('dashboard');
-      const dashIc = document.getElementById('navDashIcon');
-      if (dashIc) dashIc.setAttribute('data-lucide', state.isAdminUnlocked ? 'unlock' : 'lock');
 
       document.querySelectorAll('[data-nav]').forEach(btn => {
         const k = btn.getAttribute('data-nav');
@@ -2006,8 +2124,28 @@
                 <label class="block text-xs font-semibold text-ink/75 mb-1.5">${esc(t('ownerPasswordLabel'))}</label>
                 <input type="password" id="setOwnerPass" placeholder="••••••••" class="w-full px-3.5 py-2.5 rounded-xl border border-gold-300/70 bg-white text-sm" />
               </div>
-              <button type="submit" class="btn-gold px-6 py-2.5 rounded-full text-sm font-semibold">${esc(t('saveSettings'))}</button>
+              <div>
+                <label class="block text-xs font-semibold text-ink/75 mb-1">${esc(state.lang === 'fa' ? 'لینک همگام‌سازی ابری (Firebase Realtime DB JSON URL)' : 'Live Cloud Sync URL (Optional Firebase Realtime DB .json)')}</label>
+                <input type="url" id="setCloudUrl" dir="ltr" value="${esc(state.store.settings.cloudSyncUrl || '')}" placeholder="https://your-project-default-rtdb.firebaseio.com/laleh.json" class="w-full px-3.5 py-2.5 rounded-xl border border-gold-300/70 bg-white text-xs" />
+                <p class="text-[11px] text-ink/60 mt-1 leading-relaxed">${esc(state.lang === 'fa' ? 'برای اینکه عکس‌ها و تغییرات شما همزمان روی گوشی دوستتان هم نمایش داده شود، لینک دیتابیس ابری خود را اینجا قرار دهید.' : 'Paste an HTTPS JSON endpoint (e.g. Firebase Realtime Database) so added photos & edits sync live across all devices.')}</p>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button type="submit" class="btn-gold px-6 py-2.5 rounded-full text-sm font-semibold">${esc(t('saveSettings'))}</button>
+                <button type="button" onclick="pullStoreFromCloud(false)" class="px-4 py-2.5 rounded-full border border-gold-300 bg-white hover:bg-gold-50 text-xs font-semibold">${esc(state.lang === 'fa' ? 'دریافت از سرور' : 'Refresh from Cloud')}</button>
+              </div>
             </form>
+            <div class="gold-divider"></div>
+            <div class="space-y-2.5">
+              <div class="text-xs font-bold text-ink">${esc(state.lang === 'fa' ? 'پشتیبان‌گیری و انتقال تغییرات (فایل JSON)' : 'Instant Backup & Share Changes (.json)')}</div>
+              <p class="text-[11px] text-ink/65">${esc(state.lang === 'fa' ? 'بدون سرور هم می‌توانید کل تغییرات و عکس‌ها را به صورت فایل دانلود و روی دستگاه دیگر بارگذاری کنید.' : 'Download all your edited products & uploaded photos as a backup file, or import it on another device.')}</p>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" onclick="exportStoreBackup()" class="btn-pink px-4 py-2 rounded-full text-xs font-semibold">${esc(state.lang === 'fa' ? 'دانلود فایل پشتیبان' : 'Export Backup (.json)')}</button>
+                <label class="cursor-pointer px-4 py-2 rounded-full border border-gold-300/70 bg-white hover:bg-gold-50 text-xs font-semibold inline-flex items-center">
+                  ${esc(state.lang === 'fa' ? 'بارگذاری فایل پشتیبان' : 'Import Backup (.json)')}
+                  <input type="file" accept=".json,application/json" class="hidden" onchange="importStoreBackup(event)" />
+                </label>
+              </div>
+            </div>
             <div class="gold-divider"></div>
             <div>
               <button type="button" onclick="confirmResetStore()" class="px-4 py-2 rounded-xl border border-blush-400 text-blush-600 hover:bg-blush-50 text-xs font-semibold">
@@ -2197,17 +2335,37 @@
       `).join('');
     }
 
+    function compressImageFile(file, maxDim, quality, callback) {
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (Math.max(w, h) > maxDim) {
+            const scale = maxDim / Math.max(w, h);
+            w = Math.round(w * scale);
+            h = Math.round(h * scale);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          callback(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.onerror = () => callback(ev.target.result);
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
     function handleProductImageUpload(e) {
       const files = Array.from(e.target.files || []);
       files.forEach(file => {
-        const reader = new FileReader();
-        reader.onload = ev => {
-          if (ev.target && ev.target.result) {
-            modalTempImages.push(ev.target.result);
-            renderModalImagePreviews();
-          }
-        };
-        reader.readAsDataURL(file);
+        compressImageFile(file, 720, 0.78, dataUrl => {
+          modalTempImages.push(dataUrl);
+          renderModalImagePreviews();
+        });
       });
     }
 
@@ -2328,15 +2486,11 @@
     function handleBannerImageUpload(e) {
       const file = (e.target.files || [])[0];
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = ev => {
-        if (ev.target && ev.target.result) {
-          modalTempImages = [ev.target.result];
-          const prev = document.getElementById('mbImgPrev');
-          if (prev) prev.src = ev.target.result;
-        }
-      };
-      reader.readAsDataURL(file);
+      compressImageFile(file, 1100, 0.80, dataUrl => {
+        modalTempImages = [dataUrl];
+        const prev = document.getElementById('mbImgPrev');
+        if (prev) prev.src = dataUrl;
+      });
     }
 
     function saveBannerForm(e, id, isEdit) {
@@ -2408,6 +2562,8 @@
       state.store.settings.currency = document.getElementById('setCurrency').value.trim() || 'تومان';
       const newPass = document.getElementById('setOwnerPass').value.trim();
       if (newPass) state.store.settings.ownerPassword = newPass;
+      const cloudInp = document.getElementById('setCloudUrl');
+      if (cloudInp) state.store.settings.cloudSyncUrl = cloudInp.value.trim();
       saveStore();
       updateStaticChrome();
       showToast(t('settingsSaved'));
@@ -2452,6 +2608,13 @@
     updateIranClock();
     setInterval(updateIranClock, 1000);
     render();
+    pullStoreFromCloud(true);
+    setInterval(() => {
+      const modalOpen = !document.getElementById('modalOverlay').classList.contains('hidden');
+      if (!modalOpen && state.view !== 'dashboard') {
+        pullStoreFromCloud(true);
+      }
+    }, 20000);
   </script>
 </body>
 </html>
